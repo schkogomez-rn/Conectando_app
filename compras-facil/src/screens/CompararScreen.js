@@ -1,19 +1,21 @@
 /**
  * Arquivo: src/screens/CompararScreen.js
  * Papel na arquitetura: Tela principal (aba Comparar). Exibe os produtos agrupados com o
- * selo "Melhor preço" calculado por unidade base e abre DetalheProduto ao tocar em um cartão.
- * Conceitos demonstrados: Consumo de Contexto (useCompras), FlatList com keyExtractor e
- * ListEmptyComponent, navegação para Stack passando apenas a chave serializável, ActivityIndicator.
+ * selo "Melhor preço" calculado por unidade base, status de sincronização com o Supabase
+ * (pull-to-refresh) e abre DetalheProduto ao tocar em um cartão.
+ * Conceitos demonstrados: Consumo de Contexto (useCompras), FlatList com keyExtractor,
+ * ListEmptyComponent e pull-to-refresh, navegação passando apenas a chave serializável.
  */
 
 import React, { useMemo } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CartaoProduto } from '../components/CartaoProduto';
 import { EstadoVazio } from '../components/EstadoVazio';
 import { ResumoOrcamento } from '../components/ResumoOrcamento';
 import { useCompras } from '../context/ComprasContext';
-import { bordas, cores, espacamentos, tipografia } from '../theme';
+import { bordas, cores, espacamentos, TAMANHO_MINIMO_TOQUE, tipografia } from '../theme';
 import { calcularVariacaoProduto } from '../utils/alertasOrcamento';
 
 export function CompararScreen({ navigation }) {
@@ -23,6 +25,10 @@ export function CompararScreen({ navigation }) {
     orcamentoMensal,
     definirOrcamentoMensal,
     carregando,
+    sincronizando,
+    statusNuvem,
+    mensagemNuvem,
+    sincronizarComNuvem,
     erroPersistencia,
   } = useCompras();
 
@@ -51,6 +57,20 @@ export function CompararScreen({ navigation }) {
     navigation.navigate('DetalheProduto', { chaveProduto });
   }
 
+  const iconeNuvem =
+    statusNuvem === 'conectado'
+      ? 'cloud-done-outline'
+      : statusNuvem === 'erro'
+      ? 'cloud-offline-outline'
+      : 'cloud-outline';
+
+  const corIconeNuvem =
+    statusNuvem === 'conectado'
+      ? cores.sucesso
+      : statusNuvem === 'erro'
+      ? cores.erro
+      : cores.textoSecundario;
+
   if (carregando) {
     return (
       <SafeAreaView style={styles.centralizado} edges={['bottom']}>
@@ -69,20 +89,49 @@ export function CompararScreen({ navigation }) {
       ) : null}
 
       {/* CONCEITO: FlatList — renderiza apenas os itens visíveis na tela para manter boa
-          performance, exigindo keyExtractor único e ListEmptyComponent para o estado vazio. */}
+          performance, com keyExtractor, ListEmptyComponent e pull-to-refresh para o Supabase. */}
       <FlatList
         data={produtosAgrupados}
         keyExtractor={(item) => item.chave}
+        refreshing={sincronizando}
+        onRefresh={sincronizarComNuvem}
         contentContainerStyle={
           produtosAgrupados.length === 0 ? styles.listaVazia : styles.conteudoLista
         }
         ListHeaderComponent={
-          <ResumoOrcamento
-            compras={compras}
-            orcamentoMensal={orcamentoMensal}
-            aoSalvarOrcamento={definirOrcamentoMensal}
-            totalProdutosEmAlta={totalProdutosEmAlta}
-          />
+          <View>
+            <Pressable
+              onPress={sincronizarComNuvem}
+              disabled={sincronizando}
+              accessibilityRole="button"
+              accessibilityLabel="Sincronizar compras com o banco de dados Supabase"
+              style={({ pressed }) => [
+                styles.barraNuvem,
+                statusNuvem === 'conectado' && styles.barraNuvemConectado,
+                statusNuvem === 'erro' && styles.barraNuvemErro,
+                pressed && styles.barraPressionada,
+              ]}
+            >
+              {sincronizando ? (
+                <ActivityIndicator size="small" color={cores.primaria} />
+              ) : (
+                <Ionicons name={iconeNuvem} size={18} color={corIconeNuvem} />
+              )}
+              <Text style={styles.textoNuvem} numberOfLines={2}>
+                {mensagemNuvem}
+              </Text>
+              {statusNuvem !== 'local' ? (
+                <Ionicons name="refresh-outline" size={18} color={cores.primaria} />
+              ) : null}
+            </Pressable>
+
+            <ResumoOrcamento
+              compras={compras}
+              orcamentoMensal={orcamentoMensal}
+              aoSalvarOrcamento={definirOrcamentoMensal}
+              totalProdutosEmAlta={totalProdutosEmAlta}
+            />
+          </View>
         }
         renderItem={({ item }) => (
           <CartaoProduto
@@ -128,6 +177,36 @@ const styles = StyleSheet.create({
   listaVazia: {
     flexGrow: 1,
     padding: espacamentos.lg,
+  },
+  barraNuvem: {
+    minHeight: TAMANHO_MINIMO_TOQUE,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: espacamentos.sm,
+    backgroundColor: cores.superficie,
+    borderRadius: bordas.media,
+    borderWidth: 1,
+    borderColor: cores.borda,
+    paddingHorizontal: espacamentos.md,
+    paddingVertical: espacamentos.sm,
+    marginBottom: espacamentos.md,
+  },
+  barraNuvemConectado: {
+    backgroundColor: cores.sucessoClaro,
+    borderColor: cores.sucesso,
+  },
+  barraNuvemErro: {
+    backgroundColor: cores.erroClaro,
+    borderColor: cores.erro,
+  },
+  barraPressionada: {
+    opacity: 0.85,
+  },
+  textoNuvem: {
+    flex: 1,
+    fontSize: tipografia.micro,
+    fontWeight: '600',
+    color: cores.texto,
   },
   bannerErro: {
     marginHorizontal: espacamentos.lg,

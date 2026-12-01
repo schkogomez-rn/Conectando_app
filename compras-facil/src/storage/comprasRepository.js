@@ -1,31 +1,37 @@
 /**
  * Arquivo: src/storage/comprasRepository.js
- * Papel na arquitetura: Camada de persistência (Padrão Repositório). É o ÚNICO arquivo
+ * Papel na arquitetura: Camada de persistência local (Padrão Repositório). É o ÚNICO arquivo
  * do projeto autorizado a importar e conversar com o AsyncStorage.
- * Conceitos demonstrados: Persistência local, Padrão Repositório, versionamento de chave,
- * serialização JSON e tratamento de erro com try/catch.
+ * Conceitos demonstrados: Persistência local, Padrão Repositório, chaves versionadas por usuário,
+ * persistência de sessão autenticada, serialização JSON e tratamento de erro com try/catch.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// CONCEITO: Persistência com chave versionada — o sufixo ":v1" permite migrar o formato
-// dos dados no futuro sem quebrar instalações antigas do app.
-const CHAVE_COMPRAS = '@comprasfacil:compras:v1';
-const CHAVE_ORCAMENTO = '@comprasfacil:orcamento:v1';
+// CONCEITO: Persistência com chaves versionadas — o sufixo ":v1" permite migrar o formato
+// dos dados no futuro, e o id do usuário isola o cache local entre contas no mesmo aparelho.
+const CHAVE_SESSAO = '@comprasfacil:sessao:v1';
+
+function chaveCompras(userId) {
+  return userId ? `@comprasfacil:compras:${userId}:v1` : '@comprasfacil:compras:v1';
+}
+
+function chaveOrcamento(userId) {
+  return userId ? `@comprasfacil:orcamento:${userId}:v1` : '@comprasfacil:orcamento:v1';
+}
 
 // Por que isolar o AsyncStorage aqui?
-// Se amanhã trocarmos o AsyncStorage por SQLite ou uma API REST, alteramos apenas este arquivo,
-// sem precisar mexer em nenhuma tela nem no Contexto.
+// Se trocarmos o AsyncStorage por SecureStore ou SQLite no futuro, alteramos apenas este arquivo,
+// sem precisar mexer em nenhuma tela nem nos Contextos.
 
 /**
- * Lê todas as compras salvas no dispositivo.
- * Retorna uma lista vazia se não houver dados ou se ocorrer erro de leitura/JSON corrompido.
+ * Lê todas as compras salvas localmente para o usuário informado.
  */
-export async function carregarCompras() {
+export async function carregarCompras(userId) {
   // CONCEITO: Tratamento de erro — leitura de disco pode falhar ou conter JSON inválido;
   // o try/catch impede que o app feche inesperadamente na inicialização.
   try {
-    const textoSalvo = await AsyncStorage.getItem(CHAVE_COMPRAS);
+    const textoSalvo = await AsyncStorage.getItem(chaveCompras(userId));
     if (!textoSalvo) {
       return [];
     }
@@ -41,10 +47,10 @@ export async function carregarCompras() {
 /**
  * Grava a lista completa de compras no AsyncStorage em formato JSON.
  */
-export async function salvarCompras(listaCompras) {
+export async function salvarCompras(listaCompras, userId) {
   try {
     const textoJson = JSON.stringify(listaCompras);
-    await AsyncStorage.setItem(CHAVE_COMPRAS, textoJson);
+    await AsyncStorage.setItem(chaveCompras(userId), textoJson);
   } catch (erro) {
     console.warn('Falha ao salvar compras no AsyncStorage:', erro);
     throw new Error('Não foi possível salvar os dados no aparelho.');
@@ -52,12 +58,11 @@ export async function salvarCompras(listaCompras) {
 }
 
 /**
- * Lê o valor do orçamento mensal configurado pelo usuário (Sprint 2).
- * Mantido no mesmo repositório para que o AsyncStorage continue isolado em um único arquivo.
+ * Lê o valor do orçamento mensal configurado pelo usuário.
  */
-export async function carregarOrcamentoMensal() {
+export async function carregarOrcamentoMensal(userId) {
   try {
-    const textoSalvo = await AsyncStorage.getItem(CHAVE_ORCAMENTO);
+    const textoSalvo = await AsyncStorage.getItem(chaveOrcamento(userId));
     if (!textoSalvo) {
       return 0;
     }
@@ -71,14 +76,61 @@ export async function carregarOrcamentoMensal() {
 }
 
 /**
- * Salva o valor do orçamento mensal no dispositivo (Sprint 2).
+ * Salva o valor do orçamento mensal no dispositivo.
  */
-export async function salvarOrcamentoMensal(valorOrcamento) {
+export async function salvarOrcamentoMensal(valorOrcamento, userId) {
   try {
     const numeroSeguro = Number.isFinite(valorOrcamento) && valorOrcamento > 0 ? valorOrcamento : 0;
-    await AsyncStorage.setItem(CHAVE_ORCAMENTO, JSON.stringify(numeroSeguro));
+    await AsyncStorage.setItem(chaveOrcamento(userId), JSON.stringify(numeroSeguro));
   } catch (erro) {
     console.warn('Falha ao salvar orçamento mensal:', erro);
     throw new Error('Não foi possível salvar o orçamento mensal.');
+  }
+}
+
+/**
+ * Lê a sessão autenticada do Supabase salva localmente (tokens e dados básicos do usuário).
+ */
+export async function carregarSessaoAuth() {
+  try {
+    const textoSalvo = await AsyncStorage.getItem(CHAVE_SESSAO);
+    if (!textoSalvo) {
+      return null;
+    }
+
+    const sessao = JSON.parse(textoSalvo);
+    if (!sessao || !sessao.accessToken || !sessao.refreshToken) {
+      return null;
+    }
+    return sessao;
+  } catch (erro) {
+    console.warn('Falha ao ler sessão de autenticação:', erro);
+    return null;
+  }
+}
+
+/**
+ * Salva a sessão autenticada do Supabase para manter o usuário logado ao reabrir o app.
+ */
+export async function salvarSessaoAuth(sessao) {
+  try {
+    if (!sessao) {
+      await AsyncStorage.removeItem(CHAVE_SESSAO);
+      return;
+    }
+    await AsyncStorage.setItem(CHAVE_SESSAO, JSON.stringify(sessao));
+  } catch (erro) {
+    console.warn('Falha ao salvar sessão de autenticação:', erro);
+  }
+}
+
+/**
+ * Remove a sessão salva localmente ao encerrar a conta (logout).
+ */
+export async function limparSessaoAuth() {
+  try {
+    await AsyncStorage.removeItem(CHAVE_SESSAO);
+  } catch (erro) {
+    console.warn('Falha ao limpar sessão de autenticação:', erro);
   }
 }

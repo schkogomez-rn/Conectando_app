@@ -1,8 +1,9 @@
 /**
  * Arquivo: src/screens/MercadosScreen.js
- * Papel na arquitetura: Aba da Sprint 2 que lista supermercados de exemplo de Natal/RN,
- * permite filtrar por bairro e abrir a rota no aplicativo de mapas com Linking.openURL.
- * Conceitos demonstrados: FlatList com dados locais (src/data), filtro com useMemo,
+ * Papel na arquitetura: Aba da Sprint 2 que lista supermercados de Natal/RN (carregados
+ * do Supabase quando configurado ou dos dados locais de exemplo), permite filtrar por
+ * bairro e abrir a rota no aplicativo de mapas com Linking.openURL.
+ * Conceitos demonstrados: FlatList com pull-to-refresh, filtro dinâmico com useMemo,
  * Linking.openURL multiplataforma (Platform.OS) e ListEmptyComponent com EstadoVazio.
  */
 
@@ -21,19 +22,27 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { EstadoVazio } from '../components/EstadoVazio';
-import { AVISO_DADOS_EXEMPLO, BAIRROS_NATAL, MERCADOS_NATAL } from '../data/mercadosNatal';
+import { useCompras } from '../context/ComprasContext';
+import { AVISO_DADOS_EXEMPLO } from '../data/mercadosNatal';
 import { bordas, cores, espacamentos, TAMANHO_MINIMO_TOQUE, tipografia } from '../theme';
 
 export function MercadosScreen({ navigation }) {
+  const { mercados, mercadosVemDaNuvem, sincronizando, sincronizarComNuvem } = useCompras();
   const [bairroSelecionado, setBairroSelecionado] = useState('Todos');
 
-  // CONCEITO: useMemo — recalcula a filtragem apenas quando o bairro selecionado muda.
+  // Deriva os chips de bairro dinamicamente — novos bairros cadastrados no Supabase aparecem sozinhos.
+  const bairrosDisponiveis = useMemo(
+    () => ['Todos', ...Array.from(new Set(mercados.map((mercado) => mercado.bairro)))],
+    [mercados]
+  );
+
+  // CONCEITO: useMemo — recalcula a filtragem apenas quando o bairro ou a lista de mercados muda.
   const mercadosFiltrados = useMemo(() => {
     if (bairroSelecionado === 'Todos') {
-      return MERCADOS_NATAL;
+      return mercados;
     }
-    return MERCADOS_NATAL.filter((mercado) => mercado.bairro === bairroSelecionado);
-  }, [bairroSelecionado]);
+    return mercados.filter((mercado) => mercado.bairro === bairroSelecionado);
+  }, [bairroSelecionado, mercados]);
 
   async function abrirComoChegar(mercado) {
     const buscaCodificada = encodeURIComponent(`${mercado.nome}, ${mercado.endereco}`);
@@ -61,9 +70,22 @@ export function MercadosScreen({ navigation }) {
 
   return (
     <SafeAreaView style={styles.container} edges={['bottom']}>
-      <View style={styles.bannerExemplo}>
-        <Ionicons name="information-circle-outline" size={18} color={cores.destaque} />
-        <Text style={styles.textoBannerExemplo}>{AVISO_DADOS_EXEMPLO}</Text>
+      <View
+        style={[
+          styles.bannerExemplo,
+          mercadosVemDaNuvem && styles.bannerNuvem,
+        ]}
+      >
+        <Ionicons
+          name={mercadosVemDaNuvem ? 'cloud-done-outline' : 'information-circle-outline'}
+          size={18}
+          color={mercadosVemDaNuvem ? cores.sucesso : cores.destaque}
+        />
+        <Text style={styles.textoBannerExemplo}>
+          {mercadosVemDaNuvem
+            ? 'Mercados sincronizados com o Supabase (dados de exemplo de Natal/RN — puxe para atualizar).'
+            : AVISO_DADOS_EXEMPLO}
+        </Text>
       </View>
 
       <View style={styles.containerFiltros}>
@@ -72,7 +94,7 @@ export function MercadosScreen({ navigation }) {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.listaChips}
         >
-          {BAIRROS_NATAL.map((bairro) => {
+          {bairrosDisponiveis.map((bairro) => {
             const ativo = bairro === bairroSelecionado;
             return (
               <Pressable
@@ -90,10 +112,12 @@ export function MercadosScreen({ navigation }) {
         </ScrollView>
       </View>
 
-      {/* CONCEITO: FlatList com dados locais e EstadoVazio no ListEmptyComponent. */}
+      {/* CONCEITO: FlatList com pull-to-refresh e EstadoVazio no ListEmptyComponent. */}
       <FlatList
         data={mercadosFiltrados}
         keyExtractor={(item) => item.id}
+        refreshing={sincronizando}
+        onRefresh={sincronizarComNuvem}
         contentContainerStyle={
           mercadosFiltrados.length === 0 ? styles.listaVazia : styles.conteudoLista
         }
@@ -144,7 +168,7 @@ export function MercadosScreen({ navigation }) {
           <EstadoVazio
             icone="storefront-outline"
             titulo="Nenhum mercado neste bairro"
-            mensagem="Selecione outro bairro ou toque em Todos para ver a lista completa de exemplo."
+            mensagem="Selecione outro bairro ou toque em Todos para ver a lista completa."
             textoBotao="Mostrar todos"
             aoPressionarBotao={() => setBairroSelecionado('Todos')}
           />
@@ -166,6 +190,9 @@ const styles = StyleSheet.create({
     backgroundColor: cores.destaqueClaro,
     paddingHorizontal: espacamentos.lg,
     paddingVertical: espacamentos.sm,
+  },
+  bannerNuvem: {
+    backgroundColor: cores.sucessoClaro,
   },
   textoBannerExemplo: {
     flex: 1,

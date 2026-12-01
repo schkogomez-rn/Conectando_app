@@ -16,7 +16,7 @@ import { bordas, cores, espacamentos, TAMANHO_MINIMO_TOQUE, tipografia } from '.
 import { calcularPrecoBase, formatarDataBR, formatarReais } from '../utils/preco';
 
 export function HistoricoScreen({ navigation }) {
-  const { compras, removerCompra } = useCompras();
+  const { compras, removerCompra, sincronizando, sincronizarComNuvem } = useCompras();
 
   function confirmarExclusao(compra) {
     Alert.alert(
@@ -45,6 +45,8 @@ export function HistoricoScreen({ navigation }) {
       <FlatList
         data={compras}
         keyExtractor={(item) => item.id}
+        refreshing={sincronizando}
+        onRefresh={sincronizarComNuvem}
         contentContainerStyle={compras.length === 0 ? styles.listaVazia : styles.conteudoLista}
         renderItem={({ item }) => {
           const { precoBase, unidadeBase } = calcularPrecoBase(

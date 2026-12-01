@@ -24,6 +24,8 @@ export function CampoTexto({
   returnKeyType = 'next',
   maxLength,
   editable = true,
+  secureTextEntry = false,
+  autoComplete,
   accessibilityLabel,
 }) {
   return (
@@ -40,6 +42,8 @@ export function CampoTexto({
         returnKeyType={returnKeyType}
         maxLength={maxLength}
         editable={editable}
+        secureTextEntry={secureTextEntry}
+        autoComplete={autoComplete}
         accessibilityLabel={accessibilityLabel || rotulo}
         style={[
           styles.input,

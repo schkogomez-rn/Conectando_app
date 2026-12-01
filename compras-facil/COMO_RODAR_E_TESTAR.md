@@ -164,6 +164,25 @@ Execute os testes abaixo em ordem para validar todos os requisitos do enunciado.
 5. Toque em **Usar no registro**.
    - **Esperado:** leva para a aba **Registrar** já com o campo **Supermercado** preenchido.
 
+### Teste 10 — Autenticação (Supabase Auth), Rotas Protegidas e RLS por usuário
+1. O banco PostgreSQL (`public.compras`, `public.orcamentos` e `public.mercados` com RLS ativo por `auth.uid()`) já foi criado no projeto Supabase (`trgcicowlvyaqyrkuphr`) e o arquivo local `.env` já está configurado com a URL e a chave publicável (`sb_publishable_...`).
+   > *Segurança:* o arquivo `.env` está no `.gitignore` e nunca vai para o GitHub. Nunca use chaves `secret` ou `service_role` no app mobile.
+2. Reinicie o Expo limpando cache para ler o `.env`:
+   ```powershell
+   npx expo start -c
+   ```
+   *(ou `npx expo start -c --tunnel ngrok` na rede da escola).*
+3. **Verifique as rotas protegidas no Expo Go:**
+   - Ao abrir o app sem sessão ativa, apenas as telas públicas **Login** e **Criar conta** ficam acessíveis.
+   - Toque em **Criar conta**, preencha nome, e-mail e senha (mínimo 6 caracteres) e crie o usuário.
+     > *Dica para apresentação em sala:* se o Supabase pedir confirmação por e-mail, você pode confirmar no link enviado ou desativar **Confirm email** em `Authentication -> Providers -> Email` no painel do Supabase para entrar na hora.
+   - Após o login, as rotas protegidas (**Comparar**, **Registrar**, **Histórico**, **Mercados**, **DetalheProduto** e **LeitorCodigo**) são liberadas automaticamente.
+4. **Verifique o isolamento por usuário (RLS) e sincronização:**
+   - Cadastre uma compra no app e confira em **Table Editor -> compras** no painel do Supabase: a linha aparece com o `user_id` da sua conta.
+   - Toque no ícone de **Sair** (canto superior direito) -> o app volta para a tela de **Login** e limpa os dados da memória.
+   - Entre com uma **segunda conta**: ela começa vazia, provando que o RLS impede um usuário de ver os dados de outro!
+   - Feche completamente o Expo Go e abra novamente enquanto logado: a sessão persiste e o app reabre direto nas rotas protegidas.
+
 ---
 
 ## 6. Checklist rápido de problemas comuns ao rodar
