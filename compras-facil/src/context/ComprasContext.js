@@ -1,6 +1,7 @@
 /**
  * Arquivo: src/context/ComprasContext.js
- * Papel na arquitetura: Estado global de compras, orçamento mensal e mercados do usuário logado.
+ * Papel na arquitetura: Estado global de compras, orçamento mensal, mercados e catálogo
+ * de consulta por código de barras (produtos_codigo_barras).
  * Faz a ponte offline-first entre as telas, o repositório local (AsyncStorage isolado por user_id)
  * e o banco externo na nuvem (Supabase com RLS por auth.uid()).
  * Conceitos demonstrados: Context API, integração entre AuthContext e ComprasContext,
@@ -19,9 +20,11 @@ import React, {
 import { MERCADOS_NATAL } from '../data/mercadosNatal';
 import {
   buscarOrcamentoRemoto,
+  buscarProdutoCodigoBarrasRemoto,
   enviarComprasEmLote,
   listarComprasRemotas,
   listarMercadosRemotos,
+  listarProdutosCodigoBarrasRemotos,
   removerCompraRemota,
   salvarCompraRemota,
   salvarOrcamentoRemoto,
@@ -33,12 +36,90 @@ import {
   salvarCompras,
   salvarOrcamentoMensal,
 } from '../storage/comprasRepository';
-import { agruparPorProduto, hojeISO, ordenarMaisRecentePrimeiro } from '../utils/preco';
+import {
+  agruparPorProduto,
+  calcularPrecoBase,
+  hojeISO,
+  ordenarMaisRecentePrimeiro,
+} from '../utils/preco';
 import { useAuth } from './AuthContext';
 
-// CONCEITO: Contexto — compartilha compras, orçamento, mercados e estado da nuvem
-// entre todas as telas protegidas sem prop drilling.
+// CONCEITO: Contexto — compartilha compras, catálogo por código de barras, orçamento,
+// mercados e status da nuvem entre todas as telas protegidas sem prop drilling.
 const ComprasContext = createContext(null);
+
+/**
+ * Monta o catálogo de consulta por código de barras localmente a partir das compras
+ * (garante funcionamento 100% offline com os mesmos campos de public.produtos_codigo_barras).
+ */
+function construirCatalogoLocalCodigoBarras(listaCompras) {
+  const porCodigo = new Map();
+
+  for (const compra of listaCompras) {
+    const codigo = String(compra.codigoBarras || '').replace(/\D/g, '');
+    if (codigo.length < 8) {
+      continue;
+    }
+
+    const { precoBase, unidadeBase } = calcularPrecoBase(
+      compra.preco,
+      compra.conteudo,
+      compra.unidade
+    );
+    const registro = { ...compra, codigoBarras: codigo, precoBase, unidadeBase };
+
+    if (!porCodigo.has(codigo)) {
+      porCodigo.set(codigo, [registro]);
+    } else {
+      porCodigo.get(codigo).push(registro);
+    }
+  }
+
+  const resultado = [];
+  for (const [codigoBarras, registros] of porCodigo.entries()) {
+    const ordenados = [...registros].sort(ordenarMaisRecentePrimeiro);
+    const ultima = ordenados[0];
+    const anterior = ordenados[1] || null;
+
+    let melhor = ordenados[0];
+    let maiorPrecoBase = ordenados[0].precoBase;
+    for (const item of ordenados) {
+      if (item.precoBase < melhor.precoBase) {
+        melhor = item;
+      }
+      if (item.precoBase > maiorPrecoBase) {
+        maiorPrecoBase = item.precoBase;
+      }
+    }
+
+    const variacaoPercentual =
+      anterior && anterior.precoBase > 0
+        ? Number((((ultima.precoBase - anterior.precoBase) / anterior.precoBase) * 100).toFixed(2))
+        : null;
+
+    resultado.push({
+      codigoBarras,
+      nome: ultima.nome,
+      marca: ultima.marca || '',
+      conteudoPadrao: Number(ultima.conteudo),
+      unidadePadrao: ultima.unidade,
+      unidadeBase: ultima.unidadeBase,
+      ultimoPreco: Number(ultima.preco),
+      ultimoPrecoBase: ultima.precoBase,
+      precoBaseAnterior: anterior ? anterior.precoBase : null,
+      variacaoPercentual,
+      menorPrecoBase: melhor.precoBase,
+      maiorPrecoBase,
+      ultimoMercado: ultima.mercado,
+      melhorMercado: melhor.mercado,
+      totalRegistros: ordenados.length,
+      ultimaData: ultima.data,
+      atualizadoEm: ultima.data,
+    });
+  }
+
+  return resultado.sort((a, b) => (b.ultimaData || '').localeCompare(a.ultimaData || ''));
+}
 
 export function ComprasProvider({ children }) {
   const { usuario, estaAutenticado, obterTokenValido } = useAuth();
@@ -49,6 +130,7 @@ export function ComprasProvider({ children }) {
   const [orcamentoMensal, setOrcamentoMensalState] = useState(0);
   const [mercados, setMercados] = useState(MERCADOS_NATAL);
   const [mercadosVemDaNuvem, setMercadosVemDaNuvem] = useState(false);
+  const [catalogoRemotoCodigoBarras, setCatalogoRemotoCodigoBarras] = useState(null);
   const [carregando, setCarregando] = useState(false);
   const [sincronizando, setSincronizando] = useState(false);
   const [erroPersistencia, setErroPersistencia] = useState('');
@@ -68,8 +150,7 @@ export function ComprasProvider({ children }) {
   }, [orcamentoMensal]);
 
   /**
-   * Sincroniza compras, orçamento e mercados do usuário autenticado com o Supabase.
-   * Mantém o AsyncStorage (isolado por userId) sempre atualizado como cache local offline.
+   * Sincroniza compras, orçamento, mercados e catálogo por código de barras com o Supabase.
    */
   const sincronizarComNuvem = useCallback(async () => {
     if (!estaAutenticado || !userId) {
@@ -106,21 +187,26 @@ export function ComprasProvider({ children }) {
       }
 
       // 2) Busca os dados autenticados do usuário em paralelo (RLS filtra por auth.uid()).
-      const [comprasRemotas, orcamentoRemoto, mercadosRemotos] = await Promise.all([
-        listarComprasRemotas(accessToken),
-        buscarOrcamentoRemoto(accessToken, userId),
-        listarMercadosRemotos(accessToken),
-      ]);
+      const [comprasRemotas, orcamentoRemoto, mercadosRemotos, catalogoRemoto] =
+        await Promise.all([
+          listarComprasRemotas(accessToken),
+          buscarOrcamentoRemoto(accessToken, userId),
+          listarMercadosRemotos(accessToken),
+          listarProdutosCodigoBarrasRemotos(accessToken),
+        ]);
 
-      // 3) Se houver registros locais do usuário ainda não enviados para a nuvem vazia, sobe agora.
+      // 3) Se houver registros locais ainda não enviados para a nuvem vazia, sobe agora.
       let comprasFinais = comprasRemotas;
+      let catalogoFinal = catalogoRemoto;
       if (comprasRemotas.length === 0 && comprasRef.current.length > 0) {
         await enviarComprasEmLote(comprasRef.current, accessToken, userId);
         comprasFinais = comprasRef.current;
+        catalogoFinal = await listarProdutosCodigoBarrasRemotos(accessToken);
       }
 
       await salvarCompras(comprasFinais, userId);
       setCompras(comprasFinais);
+      setCatalogoRemotoCodigoBarras(catalogoFinal);
 
       let orcamentoFinal = orcamentoRemoto;
       if (orcamentoRemoto === 0 && orcamentoRef.current > 0) {
@@ -154,8 +240,7 @@ export function ComprasProvider({ children }) {
     }
   }, [estaAutenticado, obterTokenValido, userId, usuario?.email]);
 
-  // CONCEITO: Efeito reativo à autenticação — limpa dados em memória ao fazer logout e carrega
-  // o cache + nuvem isolados do novo usuário ao fazer login.
+  // CONCEITO: Efeito reativo à autenticação — isola completamente o estado entre contas.
   useEffect(() => {
     let ativo = true;
 
@@ -167,6 +252,7 @@ export function ComprasProvider({ children }) {
       setOrcamentoMensalState(0);
       setMercados(MERCADOS_NATAL);
       setMercadosVemDaNuvem(false);
+      setCatalogoRemotoCodigoBarras(null);
       setCarregando(false);
       setStatusNuvem('local');
       setMensagemNuvem('Faça login para sincronizar com o Supabase');
@@ -214,8 +300,9 @@ export function ComprasProvider({ children }) {
   }, [estaAutenticado, sincronizarComNuvem, userId]);
 
   /**
-   * Adiciona uma nova compra: grava primeiro no AsyncStorage do usuário (offline-first)
-   * e envia em seguida para o Supabase com o JWT autenticado.
+   * Adiciona uma nova compra: grava no AsyncStorage (offline-first), envia para o Supabase
+   * (o trigger no PostgreSQL atualiza public.produtos_codigo_barras automaticamente) e
+   * recarrega o catálogo remoto.
    */
   const adicionarCompra = useCallback(
     async (dadosNovaCompra) => {
@@ -229,7 +316,7 @@ export function ComprasProvider({ children }) {
         preco: Number(dadosNovaCompra.preco),
         conteudo: Number(dadosNovaCompra.conteudo),
         unidade: dadosNovaCompra.unidade,
-        codigoBarras: (dadosNovaCompra.codigoBarras || '').trim(),
+        codigoBarras: (dadosNovaCompra.codigoBarras || '').replace(/\D/g, ''),
         data: dadosNovaCompra.data || hojeISO(),
       };
 
@@ -241,11 +328,14 @@ export function ComprasProvider({ children }) {
         try {
           const accessToken = await obterTokenValido();
           await salvarCompraRemota(novaCompra, accessToken, userId);
+          const catalogoAtualizado = await listarProdutosCodigoBarrasRemotos(accessToken);
+          setCatalogoRemotoCodigoBarras(catalogoAtualizado);
           setStatusNuvem('conectado');
           setMensagemNuvem(`Sincronizado (${usuario?.email || 'conta ativa'})`);
         } catch (erro) {
           console.warn('Compra salva apenas localmente; será enviada ao sincronizar:', erro);
           idsPendentesEnvioRef.current.add(novaCompra.id);
+          setCatalogoRemotoCodigoBarras(null);
           setStatusNuvem('erro');
           setMensagemNuvem('Salvo no aparelho (puxe para sincronizar com o Supabase).');
         }
@@ -257,7 +347,7 @@ export function ComprasProvider({ children }) {
   );
 
   /**
-   * Remove uma compra pelo id no cache local do usuário e no Supabase.
+   * Remove uma compra pelo id no cache local e no Supabase (o trigger recalcula o catálogo EAN).
    */
   const removerCompra = useCallback(
     async (idCompra) => {
@@ -271,10 +361,13 @@ export function ComprasProvider({ children }) {
         try {
           const accessToken = await obterTokenValido();
           await removerCompraRemota(idCompra, accessToken);
+          const catalogoAtualizado = await listarProdutosCodigoBarrasRemotos(accessToken);
+          setCatalogoRemotoCodigoBarras(catalogoAtualizado);
           setStatusNuvem('conectado');
           setMensagemNuvem(`Sincronizado (${usuario?.email || 'conta ativa'})`);
         } catch (erro) {
           console.warn('Erro ao remover compra no Supabase:', erro);
+          setCatalogoRemotoCodigoBarras(null);
           setStatusNuvem('erro');
           setMensagemNuvem('Removido localmente; verifique a conexão com o Supabase.');
         }
@@ -309,6 +402,53 @@ export function ComprasProvider({ children }) {
     [estaAutenticado, obterTokenValido, userId, usuario?.email]
   );
 
+  // Catálogo local derivado das compras (fallback imediato e offline).
+  const catalogoLocalCodigoBarras = useMemo(
+    () => construirCatalogoLocalCodigoBarras(compras),
+    [compras]
+  );
+
+  // Usa a tabela do Supabase quando sincronizada; se estiver offline ou pendente, usa o cálculo local.
+  const produtosCodigoBarras = useMemo(() => {
+    if (Array.isArray(catalogoRemotoCodigoBarras) && idsPendentesEnvioRef.current.size === 0) {
+      return catalogoRemotoCodigoBarras;
+    }
+    return catalogoLocalCodigoBarras;
+  }, [catalogoLocalCodigoBarras, catalogoRemotoCodigoBarras]);
+
+  /**
+   * Consulta um código de barras na tabela public.produtos_codigo_barras (Supabase)
+   * com fallback automático para o catálogo local em caso de falta de internet.
+   */
+  const buscarCatalogoPorCodigoBarras = useCallback(
+    async (codigoBarras) => {
+      const codigoLimpo = String(codigoBarras || '').replace(/\D/g, '');
+      if (codigoLimpo.length < 8) {
+        return null;
+      }
+
+      if (estaAutenticado && supabaseEstaConfigurado()) {
+        try {
+          const accessToken = await obterTokenValido();
+          if (accessToken) {
+            const remoto = await buscarProdutoCodigoBarrasRemoto(codigoLimpo, accessToken);
+            if (remoto) {
+              return { ...remoto, origem: 'supabase' };
+            }
+          }
+        } catch (erro) {
+          console.warn('Consulta remota por código de barras falhou; usando catálogo local:', erro);
+        }
+      }
+
+      const local = catalogoLocalCodigoBarras.find(
+        (item) => item.codigoBarras === codigoLimpo
+      );
+      return local ? { ...local, origem: 'local' } : null;
+    },
+    [catalogoLocalCodigoBarras, estaAutenticado, obterTokenValido]
+  );
+
   // Por que useMemo no agrupamento?
   // Agrupar e ordenar percorre todas as compras; com useMemo, esse cálculo só roda novamente
   // quando o array "compras" mudar de fato, preservando a fluidez da interface.
@@ -328,6 +468,7 @@ export function ComprasProvider({ children }) {
     () => ({
       compras: comprasOrdenadas,
       produtosAgrupados,
+      produtosCodigoBarras,
       orcamentoMensal,
       mercados,
       mercadosVemDaNuvem,
@@ -340,11 +481,13 @@ export function ComprasProvider({ children }) {
       removerCompra,
       definirOrcamentoMensal,
       buscarProdutoPorChave,
+      buscarCatalogoPorCodigoBarras,
       sincronizarComNuvem,
     }),
     [
       comprasOrdenadas,
       produtosAgrupados,
+      produtosCodigoBarras,
       orcamentoMensal,
       mercados,
       mercadosVemDaNuvem,
@@ -357,6 +500,7 @@ export function ComprasProvider({ children }) {
       removerCompra,
       definirOrcamentoMensal,
       buscarProdutoPorChave,
+      buscarCatalogoPorCodigoBarras,
       sincronizarComNuvem,
     ]
   );

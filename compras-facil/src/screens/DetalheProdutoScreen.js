@@ -7,12 +7,12 @@
  */
 
 import React, { useMemo } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { EstadoVazio } from '../components/EstadoVazio';
 import { useCompras } from '../context/ComprasContext';
-import { bordas, cores, espacamentos, tipografia } from '../theme';
+import { bordas, cores, espacamentos, TAMANHO_MINIMO_TOQUE, tipografia } from '../theme';
 import { calcularVariacaoProduto } from '../utils/alertasOrcamento';
 import { formatarDataBR, formatarReais } from '../utils/preco';
 
@@ -99,6 +99,34 @@ export function DetalheProdutoScreen({ route, navigation }) {
                 <Text style={styles.textoVariacao}>{variacao.mensagem}</Text>
               </View>
             ) : null}
+
+            <Pressable
+              onPress={() => {
+                const maisRecente = produto.compras[0] || produto.melhorCompra;
+                navigation.navigate('AbasPrincipais', {
+                  screen: 'Registrar',
+                  params: {
+                    produtoParaAtualizar: {
+                      codigoBarras: produto.codigoBarras || '',
+                      nome: produto.nome,
+                      marca: produto.marca || '',
+                      conteudo: maisRecente?.conteudo || '',
+                      unidade: maisRecente?.unidade || 'un',
+                    },
+                    atualizadoEm: Date.now(),
+                  },
+                });
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`Registrar atualização de preço para ${produto.nome}`}
+              style={({ pressed }) => [
+                styles.botaoAtualizarPreco,
+                pressed && styles.botaoPressionado,
+              ]}
+            >
+              <Ionicons name="add-circle-outline" size={20} color={cores.textoClaro} />
+              <Text style={styles.textoBotaoAtualizar}>Atualizar preço deste produto</Text>
+            </Pressable>
 
             <Text style={styles.tituloHistorico}>
               Histórico de preços (mais recente primeiro)
@@ -216,6 +244,25 @@ const styles = StyleSheet.create({
     fontSize: tipografia.pequeno,
     color: cores.texto,
     fontWeight: '600',
+  },
+  botaoAtualizarPreco: {
+    marginTop: espacamentos.md,
+    minHeight: TAMANHO_MINIMO_TOQUE,
+    borderRadius: bordas.media,
+    backgroundColor: cores.primaria,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: espacamentos.sm,
+    paddingHorizontal: espacamentos.lg,
+  },
+  botaoPressionado: {
+    opacity: 0.85,
+  },
+  textoBotaoAtualizar: {
+    color: cores.textoClaro,
+    fontSize: tipografia.corpo,
+    fontWeight: '700',
   },
   tituloHistorico: {
     fontSize: tipografia.pequeno,

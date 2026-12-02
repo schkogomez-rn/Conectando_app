@@ -83,7 +83,7 @@ export function MercadosScreen({ navigation }) {
         />
         <Text style={styles.textoBannerExemplo}>
           {mercadosVemDaNuvem
-            ? 'Mercados sincronizados com o Supabase (dados de exemplo de Natal/RN — puxe para atualizar).'
+            ? 'Mercados da Zona Oeste de Natal/RN sincronizados com o Supabase (puxe para atualizar).'
             : AVISO_DADOS_EXEMPLO}
         </Text>
       </View>
@@ -132,6 +132,9 @@ export function MercadosScreen({ navigation }) {
 
             <Text style={styles.endereco}>{item.endereco}</Text>
             <Text style={styles.horario}>Horário: {item.horario}</Text>
+            {item.telefone ? (
+              <Text style={styles.horario}>Telefone: {item.telefone}</Text>
+            ) : null}
 
             <View style={styles.linhaAcoes}>
               <Pressable

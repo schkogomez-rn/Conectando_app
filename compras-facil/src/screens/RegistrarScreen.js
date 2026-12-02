@@ -1,9 +1,11 @@
 /**
  * Arquivo: src/screens/RegistrarScreen.js
- * Papel na arquitetura: Formulário de cadastro de compras com validação, seletor de unidades
- * em chips, leitura de código de barras (Sprint 2) e consulta à API Open Food Facts.
- * Conceitos demonstrados: Estado controlado (useState), efeito com requisição HTTP (useEffect + fetch),
- * tratamento de erro, ActivityIndicator, KeyboardAvoidingView multiplataforma e validação de formulário.
+ * Papel na arquitetura: Formulário de cadastro e atualização de preços com validação,
+ * seletor de supermercados (Zona Oeste de Natal/RN), seletor de unidades em chips,
+ * consulta inteligente por código de barras (tabela produtos_codigo_barras no Supabase
+ * + fallback Open Food Facts) e comparação de variação em tempo real.
+ * Conceitos demonstrados: Estado controlado (useState), efeito com consulta remota/API
+ * (useEffect + fetch), tratamento de erro, ActivityIndicator, KeyboardAvoidingView multiplataforma.
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
@@ -21,6 +23,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CampoTexto } from '../components/CampoTexto';
+import { CatalogoCodigoBarrasModal } from '../components/CatalogoCodigoBarrasModal';
+import { SeletorMercadoModal } from '../components/SeletorMercadoModal';
 import { useCompras } from '../context/ComprasContext';
 import { buscarProdutoPorCodigoBarras } from '../services/openFoodFacts';
 import { bordas, cores, espacamentos, TAMANHO_MINIMO_TOQUE, tipografia } from '../theme';
@@ -28,18 +32,27 @@ import { avaliarVariacaoNovaCompra } from '../utils/alertasOrcamento';
 import {
   calcularPrecoBase,
   converterNumeroDecimal,
+  formatarDataBR,
   formatarReais,
   hojeISO,
   UNIDADES_DISPONIVEIS,
 } from '../utils/preco';
 
 export function RegistrarScreen({ navigation, route }) {
-  const { compras, adicionarCompra } = useCompras();
+  const {
+    compras,
+    mercados,
+    produtosCodigoBarras,
+    adicionarCompra,
+    buscarCatalogoPorCodigoBarras,
+  } = useCompras();
 
   // CONCEITO: Estado controlado — cada campo do formulário guarda seu texto em um useState.
   const [nome, setNome] = useState('');
   const [marca, setMarca] = useState('');
   const [mercado, setMercado] = useState('');
+  const [modalMercadoAberto, setModalMercadoAberto] = useState(false);
+  const [modalCatalogoAberto, setModalCatalogoAberto] = useState(false);
   const [precoTexto, setPrecoTexto] = useState('');
   const [conteudoTexto, setConteudoTexto] = useState('');
   const [unidade, setUnidade] = useState('g');
@@ -47,21 +60,42 @@ export function RegistrarScreen({ navigation, route }) {
   const [erros, setErros] = useState({});
   const [salvando, setSalvando] = useState(false);
 
-  // Estados da integração Sprint 2 com a API pública Open Food Facts.
-  const [buscandoApi, setBuscandoApi] = useState(false);
-  const [statusApi, setStatusApi] = useState(null);
+  // Estados da consulta por código de barras (1º tabela produtos_codigo_barras, 2º Open Food Facts).
+  const [buscandoCodigo, setBuscandoCodigo] = useState(false);
+  const [statusConsulta, setStatusConsulta] = useState(null);
+  const [produtoCatalogoEncontrado, setProdutoCatalogoEncontrado] = useState(null);
   const [codigoParaConsultar, setCodigoParaConsultar] = useState('');
 
-  // Recebe parâmetros enviados por LeitorCodigo (código lido) ou MercadosScreen (mercado selecionado).
+  // Parâmetros vindos de LeitorCodigo, MercadosScreen ou DetalheProdutoScreen.
   const codigoBarrasLido = route?.params?.codigoBarrasLido;
   const lidoEm = route?.params?.lidoEm;
   const mercadoInicial = route?.params?.mercadoInicial;
+  const produtoParaAtualizar = route?.params?.produtoParaAtualizar;
+  const atualizadoEmParam = route?.params?.atualizadoEm;
+
+  function preencherComProdutoCatalogo(produtoCatalogo) {
+    setCodigoBarras(produtoCatalogo.codigoBarras);
+    setNome(produtoCatalogo.nome);
+    setMarca(produtoCatalogo.marca || '');
+    setConteudoTexto(String(produtoCatalogo.conteudoPadrao).replace('.', ','));
+    setUnidade(produtoCatalogo.unidadePadrao || 'un');
+    setProdutoCatalogoEncontrado(produtoCatalogo);
+    setErros((ant) => ({ ...ant, nome: undefined, conteudo: undefined }));
+    setStatusConsulta({
+      tipo: 'sucesso',
+      mensagem:
+        produtoCatalogo.origem === 'supabase'
+          ? 'Produto carregado da sua tabela de códigos de barras no Supabase. Informe o novo preço para atualizar!'
+          : 'Produto carregado do seu histórico de códigos de barras. Informe o novo preço para atualizar!',
+    });
+  }
 
   useEffect(() => {
     if (codigoBarrasLido) {
       setCodigoBarras(codigoBarrasLido);
       setCodigoParaConsultar(codigoBarrasLido);
-      setStatusApi(null);
+      setStatusConsulta(null);
+      setProdutoCatalogoEncontrado(null);
     }
   }, [codigoBarrasLido, lidoEm]);
 
@@ -72,7 +106,31 @@ export function RegistrarScreen({ navigation, route }) {
     }
   }, [mercadoInicial]);
 
-  // CONCEITO: Efeito (useEffect) + fetch com estados de loading, sucesso e erro tratados.
+  useEffect(() => {
+    if (!produtoParaAtualizar) {
+      return;
+    }
+
+    if (produtoParaAtualizar.codigoBarras) {
+      setCodigoBarras(produtoParaAtualizar.codigoBarras);
+      setCodigoParaConsultar(produtoParaAtualizar.codigoBarras);
+    } else {
+      setProdutoCatalogoEncontrado(null);
+      setStatusConsulta(null);
+    }
+
+    if (produtoParaAtualizar.nome) setNome(produtoParaAtualizar.nome);
+    if (produtoParaAtualizar.marca !== undefined) setMarca(produtoParaAtualizar.marca || '');
+    if (produtoParaAtualizar.conteudo) {
+      setConteudoTexto(String(produtoParaAtualizar.conteudo).replace('.', ','));
+    }
+    if (produtoParaAtualizar.unidade) setUnidade(produtoParaAtualizar.unidade);
+    setPrecoTexto('');
+    setErros({});
+  }, [produtoParaAtualizar, atualizadoEmParam]);
+
+  // CONCEITO: Efeito (useEffect) — consulta primeiro a tabela produtos_codigo_barras (Supabase/local)
+  // para atualização rápida de preço e histórico; se não existir, consulta a API Open Food Facts.
   useEffect(() => {
     if (!codigoParaConsultar) {
       return;
@@ -80,58 +138,91 @@ export function RegistrarScreen({ navigation, route }) {
 
     let cancelado = false;
 
-    async function consultarOpenFoodFacts() {
-      setBuscandoApi(true);
-      setStatusApi(null);
+    async function consultarCodigoBarras() {
+      setBuscandoCodigo(true);
+      setStatusConsulta(null);
+      setProdutoCatalogoEncontrado(null);
 
       try {
-        const resultado = await buscarProdutoPorCodigoBarras(codigoParaConsultar);
+        const noCatalogo = await buscarCatalogoPorCodigoBarras(codigoParaConsultar);
         if (cancelado) {
           return;
         }
 
-        if (resultado.encontrado) {
-          if (resultado.nome) {
-            setNome(resultado.nome);
+        if (noCatalogo) {
+          preencherComProdutoCatalogo(noCatalogo);
+          return;
+        }
+
+        const resultadoApi = await buscarProdutoPorCodigoBarras(codigoParaConsultar);
+        if (cancelado) {
+          return;
+        }
+
+        if (resultadoApi.encontrado) {
+          if (resultadoApi.nome) {
+            setNome(resultadoApi.nome);
           }
-          if (resultado.marca) {
-            setMarca(resultado.marca);
+          if (resultadoApi.marca) {
+            setMarca(resultadoApi.marca);
           }
-          setStatusApi({
+          setStatusConsulta({
             tipo: 'sucesso',
-            mensagem: resultado.quantidadeSugerida
-              ? `Produto preenchido via Open Food Facts (embalagem informada: ${resultado.quantidadeSugerida}).`
-              : 'Nome e marca preenchidos via Open Food Facts.',
+            mensagem: resultadoApi.quantidadeSugerida
+              ? `Novo produto preenchido via Open Food Facts (embalagem: ${resultadoApi.quantidadeSugerida}). Ao salvar, ele entrará na sua tabela de códigos de barras.`
+              : 'Novo produto preenchido via Open Food Facts. Ao salvar, ele entrará na sua tabela de códigos de barras.',
           });
         } else {
-          setStatusApi({
+          setStatusConsulta({
             tipo: 'aviso',
-            mensagem: resultado.mensagem,
+            mensagem: resultadoApi.mensagem,
           });
         }
       } catch (erro) {
         if (!cancelado) {
-          setStatusApi({
+          setStatusConsulta({
             tipo: 'erro',
             mensagem: erro.message || 'Não foi possível consultar o código agora.',
           });
         }
       } finally {
         if (!cancelado) {
-          setBuscandoApi(false);
+          setBuscandoCodigo(false);
           setCodigoParaConsultar('');
         }
       }
     }
 
-    consultarOpenFoodFacts();
+    consultarCodigoBarras();
 
     return () => {
       cancelado = true;
     };
-  }, [codigoParaConsultar]);
+  }, [buscarCatalogoPorCodigoBarras, codigoParaConsultar]);
 
-  // Prévia em tempo real do preço por unidade base enquanto o aluno/usuário digita.
+  // Sugestões rápidas conforme o usuário digita no campo "Supermercado *".
+  const sugestoesMercados = useMemo(() => {
+    const termo = mercado.trim().toLowerCase();
+    if (!termo) {
+      return [];
+    }
+    const correspondenciaExata = mercados.some(
+      (item) => item.nome.trim().toLowerCase() === termo
+    );
+    if (correspondenciaExata) {
+      return [];
+    }
+    return mercados
+      .filter(
+        (item) =>
+          item.nome.toLowerCase().includes(termo) ||
+          item.bairro.toLowerCase().includes(termo) ||
+          (item.rede || '').toLowerCase().includes(termo)
+      )
+      .slice(0, 4);
+  }, [mercado, mercados]);
+
+  // Prévia em tempo real do preço por unidade base enquanto o usuário digita.
   const previaPrecoBase = useMemo(() => {
     const preco = converterNumeroDecimal(precoTexto);
     const conteudo = converterNumeroDecimal(conteudoTexto);
@@ -140,6 +231,54 @@ export function RegistrarScreen({ navigation, route }) {
     }
     return calcularPrecoBase(preco, conteudo, unidade);
   }, [precoTexto, conteudoTexto, unidade]);
+
+  // Compara em tempo real o novo preço digitado contra o último e o menor preço da tabela EAN.
+  const comparacaoTempoReal = useMemo(() => {
+    if (!produtoCatalogoEncontrado || !previaPrecoBase) {
+      return null;
+    }
+    if (previaPrecoBase.unidadeBase !== produtoCatalogoEncontrado.unidadeBase) {
+      return null;
+    }
+
+    const baseAnterior = produtoCatalogoEncontrado.ultimoPrecoBase;
+    if (!baseAnterior || baseAnterior <= 0) {
+      return null;
+    }
+
+    const variacaoPct = Math.round(
+      ((previaPrecoBase.precoBase - baseAnterior) / baseAnterior) * 100
+    );
+    const novoRecorde = previaPrecoBase.precoBase < produtoCatalogoEncontrado.menorPrecoBase;
+
+    if (novoRecorde) {
+      return {
+        tipo: 'economia',
+        mensagem: `Novo melhor preço! ${
+          variacaoPct < 0 ? `${Math.abs(variacaoPct)}% abaixo` : 'Melhor'
+        } do menor valor já registrado (${formatarReais(produtoCatalogoEncontrado.menorPrecoBase)}/${produtoCatalogoEncontrado.unidadeBase}).`,
+      };
+    }
+
+    if (variacaoPct >= 5) {
+      return {
+        tipo: 'alta',
+        mensagem: `Atenção: está ${variacaoPct}% mais caro do que o último registro (${formatarReais(baseAnterior)}/${produtoCatalogoEncontrado.unidadeBase}).`,
+      };
+    }
+
+    if (variacaoPct <= -5) {
+      return {
+        tipo: 'economia',
+        mensagem: `Boa queda: ${Math.abs(variacaoPct)}% mais barato do que o último registro (${formatarReais(baseAnterior)}/${produtoCatalogoEncontrado.unidadeBase}).`,
+      };
+    }
+
+    return {
+      tipo: 'estavel',
+      mensagem: `Preço estável (${variacaoPct >= 0 ? `+${variacaoPct}%` : `${variacaoPct}%`} frente ao último registro).`,
+    };
+  }, [previaPrecoBase, produtoCatalogoEncontrado]);
 
   function validarFormulario() {
     const novosErros = {};
@@ -156,7 +295,7 @@ export function RegistrarScreen({ navigation, route }) {
       novosErros.preco = 'Digite um preço maior que zero (ex.: 14,90).';
     }
     if (!Number.isFinite(conteudo) || conteudo <= 0) {
-      novosErros.conteudo = 'Digite o conteúdo da embalagem maior que zero (ex.: 500).';
+      novosErros.conteudo = 'Digite a quantidade ou peso da embalagem maior que zero (ex.: 500).';
     }
 
     setErros(novosErros);
@@ -176,7 +315,8 @@ export function RegistrarScreen({ navigation, route }) {
     setUnidade('g');
     setCodigoBarras('');
     setErros({});
-    setStatusApi(null);
+    setStatusConsulta(null);
+    setProdutoCatalogoEncontrado(null);
   }
 
   async function aoSalvarCompra() {
@@ -204,7 +344,7 @@ export function RegistrarScreen({ navigation, route }) {
       limparFormulario();
 
       const mensagemSucesso = alertaVariacao
-        ? `Compra registrada com sucesso!\n\n${alertaVariacao}`
+        ? `Compra registrada e tabela de códigos atualizada!\n\n${alertaVariacao}`
         : 'Compra registrada com sucesso! Agora você já pode comparar na aba Comparar.';
 
       Alert.alert('Compra salva', mensagemSucesso, [
@@ -249,7 +389,10 @@ export function RegistrarScreen({ navigation, route }) {
         >
           <View style={styles.blocoScanner}>
             <View style={styles.cabecalhoScanner}>
-              <Text style={styles.tituloSecao}>Código de barras (opcional)</Text>
+              <Text style={styles.tituloSecao}>Código de barras (consulta e atualização)</Text>
+            </View>
+
+            <View style={styles.linhaBotoesScanner}>
               <Pressable
                 onPress={() => navigation.navigate('LeitorCodigo')}
                 accessibilityRole="button"
@@ -262,13 +405,33 @@ export function RegistrarScreen({ navigation, route }) {
                 <Ionicons name="barcode-outline" size={18} color={cores.textoClaro} />
                 <Text style={styles.textoBotaoCamera}>Ler com câmera</Text>
               </Pressable>
+
+              <Pressable
+                onPress={() => setModalCatalogoAberto(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Abrir tabela de produtos já cadastrados por código de barras"
+                style={({ pressed }) => [
+                  styles.botaoCatalogo,
+                  pressed && styles.botaoPressionado,
+                ]}
+              >
+                <Ionicons name="list-outline" size={18} color={cores.primariaEscura} />
+                <Text style={styles.textoBotaoCatalogo}>
+                  Cadastrados ({produtosCodigoBarras.length})
+                </Text>
+              </Pressable>
             </View>
 
             <View style={styles.linhaCodigo}>
               <View style={styles.campoCodigoFlex}>
                 <CampoTexto
                   valor={codigoBarras}
-                  aoMudarTexto={setCodigoBarras}
+                  aoMudarTexto={(texto) => {
+                    setCodigoBarras(texto);
+                    if (produtoCatalogoEncontrado && texto.trim() !== produtoCatalogoEncontrado.codigoBarras) {
+                      setProdutoCatalogoEncontrado(null);
+                    }
+                  }}
                   placeholder="Ex.: 7891000100103"
                   keyboardType="number-pad"
                   accessibilityLabel="Código de barras do produto"
@@ -277,16 +440,16 @@ export function RegistrarScreen({ navigation, route }) {
 
               <Pressable
                 onPress={consultarCodigoDigitado}
-                disabled={buscandoApi}
+                disabled={buscandoCodigo}
                 accessibilityRole="button"
-                accessibilityLabel="Buscar produto pelo código de barras no Open Food Facts"
+                accessibilityLabel="Consultar código de barras no catálogo e Open Food Facts"
                 style={({ pressed }) => [
                   styles.botaoBuscarApi,
                   pressed && styles.botaoPressionado,
-                  buscandoApi && styles.botaoDesabilitado,
+                  buscandoCodigo && styles.botaoDesabilitado,
                 ]}
               >
-                {buscandoApi ? (
+                {buscandoCodigo ? (
                   <ActivityIndicator size="small" color={cores.primaria} />
                 ) : (
                   <Ionicons name="search" size={20} color={cores.primaria} />
@@ -294,25 +457,95 @@ export function RegistrarScreen({ navigation, route }) {
               </Pressable>
             </View>
 
-            {buscandoApi ? (
+            {buscandoCodigo ? (
               <View style={styles.estadoApi}>
                 <ActivityIndicator size="small" color={cores.primaria} />
                 <Text style={styles.textoEstadoApi}>
-                  Consultando Open Food Facts...
+                  Consultando sua tabela de códigos e Open Food Facts...
                 </Text>
               </View>
             ) : null}
 
-            {statusApi ? (
+            {statusConsulta ? (
               <View
                 style={[
                   styles.caixaStatusApi,
-                  statusApi.tipo === 'sucesso' && styles.statusSucesso,
-                  statusApi.tipo === 'aviso' && styles.statusAviso,
-                  statusApi.tipo === 'erro' && styles.statusErro,
+                  statusConsulta.tipo === 'sucesso' && styles.statusSucesso,
+                  statusConsulta.tipo === 'aviso' && styles.statusAviso,
+                  statusConsulta.tipo === 'erro' && styles.statusErro,
                 ]}
               >
-                <Text style={styles.textoStatusApi}>{statusApi.mensagem}</Text>
+                <Text style={styles.textoStatusApi}>{statusConsulta.mensagem}</Text>
+              </View>
+            ) : null}
+
+            {produtoCatalogoEncontrado ? (
+              <View style={styles.cartaoHistoricoEan}>
+                <View style={styles.topoHistoricoEan}>
+                  <Ionicons name="analytics-outline" size={18} color={cores.primariaEscura} />
+                  <Text style={styles.tituloHistoricoEan}>
+                    Histórico salvo ({produtoCatalogoEncontrado.totalRegistros}{' '}
+                    {produtoCatalogoEncontrado.totalRegistros === 1 ? 'registro' : 'registros'})
+                  </Text>
+                </View>
+
+                <Text style={styles.linhaHistoricoEan}>
+                  Último preço:{' '}
+                  <Text style={styles.negrito}>
+                    {formatarReais(produtoCatalogoEncontrado.ultimoPreco)}
+                  </Text>{' '}
+                  ({formatarReais(produtoCatalogoEncontrado.ultimoPrecoBase)}/
+                  {produtoCatalogoEncontrado.unidadeBase}) em{' '}
+                  {produtoCatalogoEncontrado.ultimoMercado} (
+                  {formatarDataBR(produtoCatalogoEncontrado.ultimaData)})
+                </Text>
+
+                <Text style={styles.linhaHistoricoEan}>
+                  Menor preço:{' '}
+                  <Text style={styles.textoVerde}>
+                    {formatarReais(produtoCatalogoEncontrado.menorPrecoBase)}/
+                    {produtoCatalogoEncontrado.unidadeBase}
+                  </Text>{' '}
+                  em {produtoCatalogoEncontrado.melhorMercado} · Maior:{' '}
+                  {formatarReais(produtoCatalogoEncontrado.maiorPrecoBase)}/
+                  {produtoCatalogoEncontrado.unidadeBase}
+                </Text>
+
+                {produtoCatalogoEncontrado.variacaoPercentual !== null &&
+                produtoCatalogoEncontrado.variacaoPercentual !== undefined ? (
+                  <Text style={styles.linhaHistoricoEan}>
+                    Última variação registrada:{' '}
+                    <Text
+                      style={
+                        produtoCatalogoEncontrado.variacaoPercentual >= 5
+                          ? styles.textoVermelho
+                          : produtoCatalogoEncontrado.variacaoPercentual <= -5
+                          ? styles.textoVerde
+                          : styles.negrito
+                      }
+                    >
+                      {produtoCatalogoEncontrado.variacaoPercentual > 0
+                        ? `+${Math.round(produtoCatalogoEncontrado.variacaoPercentual)}%`
+                        : `${Math.round(produtoCatalogoEncontrado.variacaoPercentual)}%`}
+                    </Text>
+                  </Text>
+                ) : null}
+
+                <Pressable
+                  onPress={() =>
+                    navigation.navigate('DetalheProduto', {
+                      chaveProduto: `ean:${produtoCatalogoEncontrado.codigoBarras}`,
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Ver histórico completo de preços deste código de barras"
+                  style={styles.botaoVerHistorico}
+                >
+                  <Text style={styles.textoBotaoVerHistorico}>
+                    Ver todas as alterações de preço
+                  </Text>
+                  <Ionicons name="arrow-forward" size={16} color={cores.primaria} />
+                </Pressable>
               </View>
             ) : null}
           </View>
@@ -335,16 +568,61 @@ export function RegistrarScreen({ navigation, route }) {
             placeholder="Ex.: Pilão, Camil, Itambé"
           />
 
-          <CampoTexto
-            rotulo="Supermercado *"
-            valor={mercado}
-            aoMudarTexto={(texto) => {
-              setMercado(texto);
-              if (erros.mercado) setErros((ant) => ({ ...ant, mercado: undefined }));
-            }}
-            placeholder="Ex.: Nordestão Tirol, Atacadão, Favorito"
-            erro={erros.mercado}
-          />
+          <View style={styles.blocoMercado}>
+            <View style={styles.cabecalhoCampoMercado}>
+              <Text style={styles.rotuloCampoMercado}>Supermercado *</Text>
+              <Pressable
+                onPress={() => setModalMercadoAberto(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Escolher supermercado da lista da Zona Oeste de Natal"
+                style={({ pressed }) => [
+                  styles.botaoEscolherMercado,
+                  pressed && styles.botaoPressionado,
+                ]}
+              >
+                <Ionicons name="storefront-outline" size={16} color={cores.primariaEscura} />
+                <Text style={styles.textoBotaoEscolher}>Escolher da lista</Text>
+                <Ionicons name="chevron-down" size={16} color={cores.primariaEscura} />
+              </Pressable>
+            </View>
+
+            <CampoTexto
+              valor={mercado}
+              aoMudarTexto={(texto) => {
+                setMercado(texto);
+                if (erros.mercado) setErros((ant) => ({ ...ant, mercado: undefined }));
+              }}
+              placeholder="Toque em 'Escolher da lista' ou digite o mercado"
+              erro={erros.mercado}
+              accessibilityLabel="Nome do supermercado"
+            />
+
+            {sugestoesMercados.length > 0 ? (
+              <View style={styles.caixaSugestoes}>
+                {sugestoesMercados.map((item) => (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => {
+                      setMercado(item.nome);
+                      if (erros.mercado) setErros((ant) => ({ ...ant, mercado: undefined }));
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Usar supermercado ${item.nome}`}
+                    style={({ pressed }) => [
+                      styles.itemSugestao,
+                      pressed && styles.botaoPressionado,
+                    ]}
+                  >
+                    <Ionicons name="location-outline" size={16} color={cores.primaria} />
+                    <View style={styles.textoSugestaoColuna}>
+                      <Text style={styles.nomeSugestao}>{item.nome}</Text>
+                      <Text style={styles.bairroSugestao}>{item.bairro}</Text>
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+          </View>
 
           <View style={styles.linhaDupla}>
             <View style={styles.colunaMetade}>
@@ -363,7 +641,7 @@ export function RegistrarScreen({ navigation, route }) {
 
             <View style={styles.colunaMetade}>
               <CampoTexto
-                rotulo="Conteúdo *"
+                rotulo="Quantidade / Peso *"
                 valor={conteudoTexto}
                 aoMudarTexto={(texto) => {
                   setConteudoTexto(texto);
@@ -409,6 +687,35 @@ export function RegistrarScreen({ navigation, route }) {
             </View>
           ) : null}
 
+          {comparacaoTempoReal ? (
+            <View
+              style={[
+                styles.caixaComparacaoLive,
+                comparacaoTempoReal.tipo === 'alta' && styles.liveAlta,
+                comparacaoTempoReal.tipo === 'economia' && styles.liveEconomia,
+              ]}
+            >
+              <Ionicons
+                name={
+                  comparacaoTempoReal.tipo === 'alta'
+                    ? 'trending-up'
+                    : comparacaoTempoReal.tipo === 'economia'
+                    ? 'trending-down'
+                    : 'swap-horizontal-outline'
+                }
+                size={18}
+                color={
+                  comparacaoTempoReal.tipo === 'alta'
+                    ? cores.erro
+                    : comparacaoTempoReal.tipo === 'economia'
+                    ? cores.sucesso
+                    : cores.textoSecundario
+                }
+              />
+              <Text style={styles.textoComparacaoLive}>{comparacaoTempoReal.mensagem}</Text>
+            </View>
+          ) : null}
+
           <Pressable
             onPress={aoSalvarCompra}
             disabled={salvando}
@@ -426,11 +733,33 @@ export function RegistrarScreen({ navigation, route }) {
               <Ionicons name="checkmark-circle-outline" size={22} color={cores.textoClaro} />
             )}
             <Text style={styles.textoBotaoSalvar}>
-              {salvando ? 'Salvando compra...' : 'Salvar compra'}
+              {salvando
+                ? 'Salvando compra...'
+                : produtoCatalogoEncontrado
+                ? 'Salvar atualização de preço'
+                : 'Salvar compra'}
             </Text>
           </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <SeletorMercadoModal
+        visivel={modalMercadoAberto}
+        mercados={mercados}
+        mercadoSelecionado={mercado}
+        aoSelecionar={(nomeEscolhido) => {
+          setMercado(nomeEscolhido);
+          if (erros.mercado) setErros((ant) => ({ ...ant, mercado: undefined }));
+        }}
+        aoFechar={() => setModalMercadoAberto(false)}
+      />
+
+      <CatalogoCodigoBarrasModal
+        visivel={modalCatalogoAberto}
+        produtos={produtosCodigoBarras}
+        aoSelecionar={preencherComProdutoCatalogo}
+        aoFechar={() => setModalCatalogoAberto(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -456,29 +785,49 @@ const styles = StyleSheet.create({
     marginBottom: espacamentos.lg,
   },
   cabecalhoScanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     marginBottom: espacamentos.sm,
-    gap: espacamentos.sm,
   },
   tituloSecao: {
     fontSize: tipografia.pequeno,
     fontWeight: '700',
     color: cores.texto,
-    flex: 1,
+  },
+  linhaBotoesScanner: {
+    flexDirection: 'row',
+    gap: espacamentos.sm,
+    marginBottom: espacamentos.md,
   },
   botaoCamera: {
+    flex: 1,
     minHeight: TAMANHO_MINIMO_TOQUE,
-    paddingHorizontal: espacamentos.md,
+    paddingHorizontal: espacamentos.sm,
     borderRadius: bordas.media,
     backgroundColor: cores.primaria,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
   },
   textoBotaoCamera: {
     color: cores.textoClaro,
+    fontWeight: '700',
+    fontSize: tipografia.pequeno,
+  },
+  botaoCatalogo: {
+    flex: 1,
+    minHeight: TAMANHO_MINIMO_TOQUE,
+    paddingHorizontal: espacamentos.sm,
+    borderRadius: bordas.media,
+    backgroundColor: cores.primariaClara,
+    borderWidth: 1,
+    borderColor: cores.primaria,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  textoBotaoCatalogo: {
+    color: cores.primariaEscura,
     fontWeight: '700',
     fontSize: tipografia.pequeno,
   },
@@ -509,6 +858,7 @@ const styles = StyleSheet.create({
   textoEstadoApi: {
     fontSize: tipografia.pequeno,
     color: cores.textoSecundario,
+    flex: 1,
   },
   caixaStatusApi: {
     padding: espacamentos.sm,
@@ -527,6 +877,116 @@ const styles = StyleSheet.create({
   textoStatusApi: {
     fontSize: tipografia.micro,
     color: cores.texto,
+  },
+  cartaoHistoricoEan: {
+    marginTop: espacamentos.sm,
+    backgroundColor: cores.fundo,
+    borderRadius: bordas.media,
+    padding: espacamentos.md,
+    borderWidth: 1,
+    borderColor: cores.primaria,
+    gap: 4,
+  },
+  topoHistoricoEan: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 2,
+  },
+  tituloHistoricoEan: {
+    fontSize: tipografia.pequeno,
+    fontWeight: '800',
+    color: cores.primariaEscura,
+  },
+  linhaHistoricoEan: {
+    fontSize: tipografia.micro,
+    color: cores.texto,
+    lineHeight: 18,
+  },
+  negrito: {
+    fontWeight: '700',
+  },
+  textoVerde: {
+    fontWeight: '700',
+    color: cores.sucesso,
+  },
+  textoVermelho: {
+    fontWeight: '700',
+    color: cores.erro,
+  },
+  botaoVerHistorico: {
+    marginTop: espacamentos.xs,
+    minHeight: TAMANHO_MINIMO_TOQUE,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  textoBotaoVerHistorico: {
+    fontSize: tipografia.pequeno,
+    fontWeight: '700',
+    color: cores.primaria,
+  },
+  blocoMercado: {
+    marginBottom: espacamentos.xs,
+  },
+  cabecalhoCampoMercado: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: espacamentos.xs,
+    gap: espacamentos.sm,
+  },
+  rotuloCampoMercado: {
+    fontSize: tipografia.pequeno,
+    fontWeight: '600',
+    color: cores.texto,
+  },
+  botaoEscolherMercado: {
+    minHeight: TAMANHO_MINIMO_TOQUE,
+    paddingHorizontal: espacamentos.md,
+    borderRadius: bordas.pilula,
+    backgroundColor: cores.primariaClara,
+    borderWidth: 1,
+    borderColor: cores.primaria,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  textoBotaoEscolher: {
+    fontSize: tipografia.micro,
+    fontWeight: '700',
+    color: cores.primariaEscura,
+  },
+  caixaSugestoes: {
+    marginTop: -espacamentos.sm,
+    marginBottom: espacamentos.md,
+    backgroundColor: cores.superficie,
+    borderRadius: bordas.media,
+    borderWidth: 1,
+    borderColor: cores.borda,
+    overflow: 'hidden',
+  },
+  itemSugestao: {
+    minHeight: TAMANHO_MINIMO_TOQUE,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: espacamentos.sm,
+    paddingHorizontal: espacamentos.md,
+    paddingVertical: espacamentos.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: cores.fundo,
+  },
+  textoSugestaoColuna: {
+    flex: 1,
+  },
+  nomeSugestao: {
+    fontSize: tipografia.pequeno,
+    fontWeight: '700',
+    color: cores.texto,
+  },
+  bairroSugestao: {
+    fontSize: tipografia.micro,
+    color: cores.textoSecundario,
   },
   linhaDupla: {
     flexDirection: 'row',
@@ -577,7 +1037,7 @@ const styles = StyleSheet.create({
     backgroundColor: cores.primariaClara,
     padding: espacamentos.md,
     borderRadius: bordas.media,
-    marginBottom: espacamentos.lg,
+    marginBottom: espacamentos.sm,
   },
   textoPrevia: {
     flex: 1,
@@ -588,7 +1048,33 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: cores.primariaEscura,
   },
+  caixaComparacaoLive: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: espacamentos.sm,
+    backgroundColor: cores.superficie,
+    borderWidth: 1,
+    borderColor: cores.borda,
+    padding: espacamentos.md,
+    borderRadius: bordas.media,
+    marginBottom: espacamentos.lg,
+  },
+  liveAlta: {
+    backgroundColor: cores.erroClaro,
+    borderColor: cores.erro,
+  },
+  liveEconomia: {
+    backgroundColor: cores.sucessoClaro,
+    borderColor: cores.sucesso,
+  },
+  textoComparacaoLive: {
+    flex: 1,
+    fontSize: tipografia.pequeno,
+    fontWeight: '600',
+    color: cores.texto,
+  },
   botaoSalvar: {
+    marginTop: espacamentos.sm,
     minHeight: 50,
     borderRadius: bordas.media,
     backgroundColor: cores.primaria,

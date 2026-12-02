@@ -238,9 +238,10 @@ export async function salvarOrcamentoRemoto(valor, accessToken, userId) {
  * Busca a lista de mercados cadastrada na tabela public.mercados do Supabase.
  */
 export async function listarMercadosRemotos(accessToken) {
-  const linhas = await requisicaoSupabase('mercados?select=*&order=bairro.asc,nome.asc', {
-    accessToken,
-  });
+  const linhas = await requisicaoSupabase(
+    'mercados?ativo=eq.true&select=*&order=bairro.asc,nome.asc',
+    { accessToken }
+  );
   if (!Array.isArray(linhas)) {
     return [];
   }
@@ -252,7 +253,71 @@ export async function listarMercadosRemotos(accessToken) {
     bairro: String(linha.bairro || ''),
     endereco: String(linha.endereco || ''),
     horario: String(linha.horario || ''),
+    telefone: String(linha.telefone || ''),
     latitude: Number(linha.latitude),
     longitude: Number(linha.longitude),
   }));
+}
+
+/**
+ * Converte uma linha da tabela public.produtos_codigo_barras para o formato usado no app.
+ */
+function linhaParaProdutoCodigoBarras(linha) {
+  return {
+    codigoBarras: String(linha.codigo_barras || ''),
+    nome: String(linha.nome || ''),
+    marca: String(linha.marca || ''),
+    conteudoPadrao: Number(linha.conteudo_padrao),
+    unidadePadrao: String(linha.unidade_padrao || 'un'),
+    unidadeBase: String(linha.unidade_base || 'un'),
+    ultimoPreco: Number(linha.ultimo_preco),
+    ultimoPrecoBase: Number(linha.ultimo_preco_base),
+    precoBaseAnterior:
+      linha.preco_base_anterior !== null && linha.preco_base_anterior !== undefined
+        ? Number(linha.preco_base_anterior)
+        : null,
+    variacaoPercentual:
+      linha.variacao_percentual !== null && linha.variacao_percentual !== undefined
+        ? Number(linha.variacao_percentual)
+        : null,
+    menorPrecoBase: Number(linha.menor_preco_base),
+    maiorPrecoBase: Number(linha.maior_preco_base),
+    ultimoMercado: String(linha.ultimo_mercado || ''),
+    melhorMercado: String(linha.melhor_mercado || ''),
+    totalRegistros: Number(linha.total_registros || 0),
+    ultimaData: String(linha.ultima_data || '').slice(0, 10),
+    atualizadoEm: String(linha.atualizado_em || ''),
+  };
+}
+
+/**
+ * Lista todos os produtos cadastrados por código de barras do usuário autenticado
+ * na tabela public.produtos_codigo_barras (atualizada automaticamente via trigger).
+ */
+export async function listarProdutosCodigoBarrasRemotos(accessToken) {
+  const linhas = await requisicaoSupabase(
+    'produtos_codigo_barras?ativo=eq.true&select=*&order=atualizado_em.desc',
+    { accessToken }
+  );
+  return Array.isArray(linhas) ? linhas.map(linhaParaProdutoCodigoBarras) : [];
+}
+
+/**
+ * Consulta um produto específico pelo código de barras na tabela public.produtos_codigo_barras.
+ */
+export async function buscarProdutoCodigoBarrasRemoto(codigoBarras, accessToken) {
+  const codigoLimpo = encodeURIComponent(String(codigoBarras || '').replace(/\D/g, ''));
+  if (!codigoLimpo) {
+    return null;
+  }
+
+  const linhas = await requisicaoSupabase(
+    `produtos_codigo_barras?codigo_barras=eq.${codigoLimpo}&ativo=eq.true&select=*&limit=1`,
+    { accessToken }
+  );
+
+  if (Array.isArray(linhas) && linhas[0]) {
+    return linhaParaProdutoCodigoBarras(linhas[0]);
+  }
+  return null;
 }
